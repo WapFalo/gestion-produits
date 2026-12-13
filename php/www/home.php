@@ -49,7 +49,7 @@
         </table>
 
         <div class="form-group">
-                <button type="button" class="btn btn-primary" onClick="goto('form_produit.php')">Ajouter</button>
+                <button type="button" class="btn btn-primary" onClick="goto('form_produit.php')">Ajouter un produit</button>
                 <button type="button" class="btn btn-danger" onClick="goto('deco.php')">Se déconnecter</button>
         </div>
 
