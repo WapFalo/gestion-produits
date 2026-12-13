@@ -1,0 +1,38 @@
+services:
+  db:
+    build: ./database
+    image: ${DOCKERHUB_USER:-wapfalo}/gestion-produits-db:${APP_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+    ports:
+      - "${DB_PORT:-3306}:3306"
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h localhost -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 20s
+
+  php:
+    build: ./php
+    image: ${DOCKERHUB_USER:-wapfalo}/gestion-produits-php:${APP_VERSION:-latest}
+    restart: unless-stopped
+    environment:
+      DB_HOST: db
+      DB_USER: root
+      DB_PASSWORD: ${MYSQL_ROOT_PASSWORD:-root}
+      DB_NAME: gestion_produits
+    ports:
+      - "${WEB_PORT:-8080}:80"
+    volumes:
+      - uploads:/var/www/html/uploads
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  db_data:
+  uploads:
