@@ -270,3 +270,9 @@ Exécution déclenchée par un push sur `main` (commit `b652dac`).
 **6. Vérification depuis le poste : le cluster tourne avec la version déployée par le pipeline**
 
 ![kubectl get deploy -o wide](docs/ci-cd/05-kubectl.png)
+
+### Vidéo de démonstration
+
+![CI-CD](docs/ci-cd/CI-CD.mp4)
+
+Si l'aperçu ne passe pas, vous pouvez télécharger la vidéo en allant directement sur le fichier et sélectionner "View raw file", cela devrait télécharger le fichier
