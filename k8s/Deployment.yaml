@@ -1,0 +1,143 @@
+# ---------------------------------------------------------------
+# Secret : mot de passe root MySQL (partagé par les 2 Deployments)
+# ---------------------------------------------------------------
+apiVersion: v1
+kind: Secret
+metadata:
+  name: db-secret
+type: Opaque
+stringData:
+  MYSQL_ROOT_PASSWORD: root
+---
+
+# Stockage persistant
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: db-data-pvc
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: uploads-pvc
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 1Gi
+---
+
+# Base de données MySQL
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: db
+  labels:
+    app: gestion-produits
+    tier: db
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate          # un volume RWO ne peut être monté que par un seul pod
+  selector:
+    matchLabels:
+      app: gestion-produits
+      tier: db
+  template:
+    metadata:
+      labels:
+        app: gestion-produits
+        tier: db
+    spec:
+      containers:
+        - name: mysql
+          image: wapfalo/gestion-produits-db:1.0
+          ports:
+            - containerPort: 3306
+          env:
+            - name: MYSQL_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: db-secret
+                  key: MYSQL_ROOT_PASSWORD
+          volumeMounts:
+            - name: db-data
+              mountPath: /var/lib/mysql
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "mysqladmin ping -h 127.0.0.1 -uroot -p\"$MYSQL_ROOT_PASSWORD\" --silent"]
+            initialDelaySeconds: 15
+            periodSeconds: 5
+      volumes:
+        - name: db-data
+          persistentVolumeClaim:
+            claimName: db-data-pvc
+---
+# ---------------------------------------------------------------
+# Application PHP
+# ---------------------------------------------------------------
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: php
+  labels:
+    app: gestion-produits
+    tier: php
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: gestion-produits
+      tier: php
+  template:
+    metadata:
+      labels:
+        app: gestion-produits
+        tier: php
+    spec:
+      initContainers:
+        - name: init-uploads
+          image: wapfalo/gestion-produits-php:1.0
+          command:
+            - sh
+            - -c
+            - cp -rn /var/www/html/uploads/. /mnt/uploads/ && chown -R www-data:www-data /mnt/uploads
+          volumeMounts:
+            - name: uploads
+              mountPath: /mnt/uploads
+      containers:
+        - name: php
+          image: wapfalo/gestion-produits-php:1.0
+          ports:
+            - containerPort: 80
+          env:
+            - name: DB_HOST
+              value: db
+            - name: DB_USER
+              value: root
+            - name: DB_NAME
+              value: gestion_produits
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: db-secret
+                  key: MYSQL_ROOT_PASSWORD
+          volumeMounts:
+            - name: uploads
+              mountPath: /var/www/html/uploads
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 80
+            periodSeconds: 5
+      volumes:
+        - name: uploads
+          persistentVolumeClaim:
+            claimName: uploads-pvc

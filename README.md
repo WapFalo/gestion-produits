@@ -35,7 +35,7 @@ docker pull wapfalo/gestion-produits-db:1.0
 ```
 
 ### Construire les images
-Avec Docker Compose (nom et tag des images définis par `DOCKERHUB_USER` et `APP_VERSION` dans `.env`) :
+Avec Docker Compose :
 ```bash
 docker compose build
 ```
@@ -57,20 +57,3 @@ docker compose push
 docker compose up -d
 ```
 L'application est accessible sur http://localhost:8080 (login `admin` / mot de passe `password`).
-
-Les paramètres se règlent dans le fichier `.env` :
-
-| Variable | Rôle | Défaut |
-|---|---|---|
-| `APP_VERSION` | Version (tag) des images | `1.0` |
-| `WEB_PORT` | Port externe de l'application web | `8080` |
-| `DB_PORT` | Port externe de MySQL | `3306` |
-| `MYSQL_ROOT_PASSWORD` | Mot de passe root MySQL | `root` |
-
-Ils peuvent aussi être passés en ligne de commande : `WEB_PORT=9000 APP_VERSION=1.1 docker compose up -d`
-
-### Données persistantes
-- `db_data` : données MySQL (`/var/lib/mysql`)
-- `uploads` : photos des produits (`/var/www/html/uploads`)
-
-`docker compose down` conserve les volumes ; `docker compose down -v` les supprime.
