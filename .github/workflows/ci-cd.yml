@@ -1,0 +1,140 @@
+name: CI/CD gestion-produits
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]                 # ex : git tag v1.1 && git push --tags -> images taguées 1.1
+    paths:
+      - "php/**"
+      - "database/**"
+      - "k8s/**"
+      - ".github/workflows/**"
+  pull_request:
+    branches: [main]             # sur une PR : build uniquement (pas de push, pas de déploiement)
+  workflow_dispatch:             # lancement manuel depuis l'onglet Actions
+
+env:
+  REGISTRY_USER: wapfalo
+  IMAGE_PHP: wapfalo/gestion-produits-php
+  IMAGE_DB: wapfalo/gestion-produits-db
+
+jobs:
+  # ------------------------------------------------------------------
+  # CI : construction (et publication) des images Docker
+  # ------------------------------------------------------------------
+  build:
+    name: Build & push des images
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.vars.outputs.tag }}
+    steps:
+      - name: Récupération du code
+        uses: actions/checkout@v4
+
+      - name: Calcul du tag (sha court du commit)
+        id: vars
+        run: echo "tag=sha-${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+
+      - name: Configuration de Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Connexion à Docker Hub
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ env.REGISTRY_USER }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Tags de l'image PHP
+        id: meta-php
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_PHP }}
+          tags: |
+            type=raw,value=${{ steps.vars.outputs.tag }}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+
+      - name: Tags de l'image MySQL
+        id: meta-db
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE_DB }}
+          tags: |
+            type=raw,value=${{ steps.vars.outputs.tag }}
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+
+      - name: Build & push de l'image PHP
+        uses: docker/build-push-action@v6
+        with:
+          context: ./php
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta-php.outputs.tags }}
+          labels: ${{ steps.meta-php.outputs.labels }}
+          cache-from: type=gha,scope=php
+          cache-to: type=gha,mode=max,scope=php
+
+      - name: Build & push de l'image MySQL
+        uses: docker/build-push-action@v6
+        with:
+          context: ./database
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta-db.outputs.tags }}
+          labels: ${{ steps.meta-db.outputs.labels }}
+          cache-from: type=gha,scope=db
+          cache-to: type=gha,mode=max,scope=db
+
+  # ------------------------------------------------------------------
+  # CD : déploiement sur le cluster Minikube
+  # S'exécute sur un runner auto-hébergé (le PC qui fait tourner Minikube),
+  # car un runner GitHub n'a pas accès à un cluster local.
+  # ------------------------------------------------------------------
+  deploy:
+    name: Déploiement Kubernetes
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: [self-hosted, windows, minikube]
+    defaults:
+      run:
+        shell: powershell
+    env:
+      TAG: ${{ needs.build.outputs.tag }}
+    steps:
+      - name: Récupération du code
+        uses: actions/checkout@v4
+
+      - name: Vérification de l'accès au cluster
+        run: |
+          kubectl config use-context minikube
+          kubectl get nodes
+
+      - name: Application des manifestes avec le nouveau tag d'image
+        run: |
+          # Copie des manifestes dans rendered\ en remplaçant le tag des images
+          # (lecture/écriture UTF-8 sans BOM : PowerShell 5.1 utilise ANSI par défaut)
+          $utf8 = New-Object System.Text.UTF8Encoding($false)
+          $out  = New-Item -ItemType Directory -Force rendered
+          foreach ($f in Get-ChildItem k8s\*.yaml) {
+            $yaml = [IO.File]::ReadAllText($f.FullName, $utf8)
+            $yaml = $yaml -replace 'wapfalo/gestion-produits-php:[\w.\-]+', "wapfalo/gestion-produits-php:$env:TAG"
+            $yaml = $yaml -replace 'wapfalo/gestion-produits-db:[\w.\-]+',  "wapfalo/gestion-produits-db:$env:TAG"
+            [IO.File]::WriteAllText((Join-Path $out.FullName $f.Name), $yaml, $utf8)
+          }
+          Select-String -Path rendered\*.yaml -Pattern 'image:'
+          kubectl apply -f rendered\
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Attente de la fin du déploiement
+        run: |
+          kubectl rollout status deploy/db  --timeout=300s
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          kubectl rollout status deploy/php --timeout=300s
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          kubectl get deploy,pods,svc -o wide
+
+      - name: Test de fumée (load balancing via le Service)
+        run: |
+          kubectl delete pod smoketest --ignore-not-found | Out-Null
+          kubectl run smoketest --rm -i --restart=Never --image=curlimages/curl --command -- sh -c "sleep 2; curl -sf -o /dev/null http://php/ && for i in 1 2 3 4 5 6 7 8 9 10; do curl -s http://php/whoami.php | head -1; done"
+          if ($LASTEXITCODE -ne 0) { Write-Error "L'application ne répond pas"; exit 1 }
