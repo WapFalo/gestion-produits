@@ -31,6 +31,31 @@ spec:
     requests:
       storage: 1Gi
 ---
+# Sessions PHP partagées entre les réplicas :
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: sessions-pvc
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 100Mi
+---
+# Configuration PHP + page de diagnostic pour tester le load balancing
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: php-config
+data:
+  sessions.ini: |
+    session.save_path = "/var/lib/php/sessions"
+  whoami.php: |
+    <?php
+    header('Content-Type: text/plain');
+    echo "Pod : " . gethostname() . "\n";
+    echo "IP  : " . $_SERVER['SERVER_ADDR'] . "\n";
+---
 
 # Base de données MySQL
 apiVersion: apps/v1
@@ -89,9 +114,9 @@ metadata:
     app: gestion-produits
     tier: php
 spec:
-  replicas: 1
+  replicas: 3               # scaling : 3 pods derrière le Service
   strategy:
-    type: Recreate
+    type: RollingUpdate     # mise à jour pod par pod, sans interruption
   selector:
     matchLabels:
       app: gestion-produits
@@ -108,10 +133,12 @@ spec:
           command:
             - sh
             - -c
-            - cp -rn /var/www/html/uploads/. /mnt/uploads/ && chown -R www-data:www-data /mnt/uploads
+            - cp -rn /var/www/html/uploads/. /mnt/uploads/ && chown -R www-data:www-data /mnt/uploads /mnt/sessions
           volumeMounts:
             - name: uploads
               mountPath: /mnt/uploads
+            - name: sessions
+              mountPath: /mnt/sessions
       containers:
         - name: php
           image: wapfalo/gestion-produits-php:1.0
@@ -132,6 +159,14 @@ spec:
           volumeMounts:
             - name: uploads
               mountPath: /var/www/html/uploads
+            - name: sessions
+              mountPath: /var/lib/php/sessions
+            - name: php-config
+              mountPath: /usr/local/etc/php/conf.d/sessions.ini
+              subPath: sessions.ini
+            - name: php-config
+              mountPath: /var/www/html/whoami.php
+              subPath: whoami.php
           readinessProbe:
             httpGet:
               path: /
@@ -141,3 +176,9 @@ spec:
         - name: uploads
           persistentVolumeClaim:
             claimName: uploads-pvc
+        - name: sessions
+          persistentVolumeClaim:
+            claimName: sessions-pvc
+        - name: php-config
+          configMap:
+            name: php-config

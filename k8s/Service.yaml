@@ -13,6 +13,7 @@ spec:
 ---
 
 # Service exposé : application web via NodePort
+# Le Service répartit les requêtes entre les 3 réplicas PHP (load balancing).
 apiVersion: v1
 kind: Service
 metadata:
