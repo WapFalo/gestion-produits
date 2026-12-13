@@ -109,6 +109,114 @@ kubectl run lbtest --rm -it --restart=Never --image=curlimages/curl -- \
 ```
 Les réponses proviennent des différents pods `php-...`, ce qui montre que le Service répartit les requêtes entre les réplicas.
 
+### Preuves de déploiement et de scalabilité
+Sorties des commandes relevées sur le cluster Minikube.
+
+**Cluster opérationnel et kubectl configuré**
+```text
+$ kubectl config current-context
+minikube
+
+$ kubectl get nodes
+NAME       STATUS   ROLES           AGE   VERSION
+minikube   Ready    control-plane   13h   v1.37.0
+```
+
+**Application déployée : 1 pod MySQL + 3 réplicas PHP**
+```text
+$ kubectl get deploy
+NAME   READY   UP-TO-DATE   AVAILABLE   AGE
+db     1/1     1            1           13h
+php    3/3     3            3           13h
+
+$ kubectl get pods -o wide
+NAME                   READY   STATUS    RESTARTS      AGE   IP           NODE
+db-6f96886498-ghvfp    1/1     Running   1 (13m ago)   13h   10.244.0.2   minikube
+php-66b96b84dd-dc8s8   1/1     Running   0             12m   10.244.0.5   minikube
+php-66b96b84dd-hjhrd   1/1     Running   0             11m   10.244.0.8   minikube
+php-66b96b84dd-v4ddx   1/1     Running   0             11m   10.244.0.9   minikube
+```
+
+**Services et stockage persistant**
+```text
+$ kubectl get svc
+NAME         TYPE        CLUSTER-IP     EXTERNAL-IP   PORT(S)        AGE
+db           ClusterIP   10.99.31.242   <none>        3306/TCP       13h
+kubernetes   ClusterIP   10.96.0.1      <none>        443/TCP        13h
+php          NodePort    10.97.235.78   <none>        80:30080/TCP   13h
+
+$ kubectl get pvc
+NAME           STATUS   VOLUME                                     CAPACITY   ACCESS MODES   STORAGECLASS
+db-data-pvc    Bound    pvc-0fec631c-6b63-4a1f-a657-e6d0e3fee60b   1Gi        RWO            standard
+sessions-pvc   Bound    pvc-f557ecf6-21e8-40e0-a0f3-98b55791906f   100Mi      RWO            standard
+uploads-pvc    Bound    pvc-7913a2ec-df68-4175-811a-68332d88e86b   1Gi        RWO            standard
+
+$ kubectl get endpointslices -l kubernetes.io/service-name=php
+NAME        ADDRESSTYPE   PORTS   ENDPOINTS                          AGE
+php-7tn6x   IPv4          80      10.244.0.5,10.244.0.8,10.244.0.9   13h
+```
+Le Service `php` pointe bien vers les 3 pods PHP.
+
+**L'application répond via le Service**
+```text
+GET  http://php/                 -> 200
+POST http://php/auth.php (admin) -> 302 http://php/home.php   (connexion réussie)
+```
+
+**Scaling à chaud de 3 à 5 réplicas, puis retour à 3**
+```text
+$ kubectl scale deploy/php --replicas=5
+deployment.apps/php scaled
+
+$ kubectl get deploy php
+NAME   READY   UP-TO-DATE   AVAILABLE   AGE
+php    5/5     5            5           13h
+
+$ kubectl get pods -l tier=php
+NAME                   READY   STATUS    RESTARTS   AGE
+php-66b96b84dd-dc8s8   1/1     Running   0          12m
+php-66b96b84dd-gll4j   1/1     Running   0          10s
+php-66b96b84dd-hjhrd   1/1     Running   0          12m
+php-66b96b84dd-m9c9t   1/1     Running   0          10s
+php-66b96b84dd-v4ddx   1/1     Running   0          12m
+
+$ kubectl scale deploy/php --replicas=3
+deployment.apps/php scaled
+
+$ kubectl get deploy php
+NAME   READY   UP-TO-DATE   AVAILABLE   AGE
+php    3/3     3            3           13h
+```
+
+**Load balancing : 30 requêtes envoyées au Service `php`**
+```text
+$ kubectl run lbtest --rm -i --restart=Never --image=curlimages/curl -- \
+    sh -c 'for i in $(seq 1 30); do curl -s http://php/whoami.php | head -1; done'
+Pod : php-66b96b84dd-v4ddx
+Pod : php-66b96b84dd-v4ddx
+Pod : php-66b96b84dd-dc8s8
+Pod : php-66b96b84dd-dc8s8
+Pod : php-66b96b84dd-hjhrd
+Pod : php-66b96b84dd-hjhrd
+Pod : php-66b96b84dd-hjhrd
+Pod : php-66b96b84dd-hjhrd
+Pod : php-66b96b84dd-v4ddx
+Pod : php-66b96b84dd-dc8s8
+...
+```
+Répartition des 30 réponses :
+
+| Pod | Requêtes servies |
+|---|---|
+| php-66b96b84dd-dc8s8 | 9 |
+| php-66b96b84dd-hjhrd | 13 |
+| php-66b96b84dd-v4ddx | 8 |
+
+Les 3 réplicas reçoivent du trafic. La répartition n'est pas strictement égale, car kube-proxy choisit un pod au hasard pour chaque nouvelle connexion.
+Pourquoi 30 requêtes : chaque `curl` ouvre une nouvelle connexion, donc un nouveau tirage de pod. Avec 30 tirages (10 par pod en moyenne), il est quasi certain que les 3 réplicas soient sollicités, tout en gardant une sortie courte.
+
+**Session conservée malgré le load balancing** : après connexion, 20 requêtes sur `home.php` réparties entre les pods → 20 réponses `200` et 0 redirection vers la page de login (sessions partagées via `sessions-pvc`).
+
 ### Supprimer le déploiement
 ```bash
 kubectl delete -f k8s/      # supprime aussi les PVC, donc les données
