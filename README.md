@@ -222,3 +222,51 @@ Pourquoi 30 requêtes : chaque `curl` ouvre une nouvelle connexion, donc un nouv
 kubectl delete -f k8s/      # supprime aussi les PVC, donc les données
 minikube stop
 ```
+
+## CI/CD (GitHub Actions)
+
+Le pipeline est défini dans [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). Il se déclenche :
+- à chaque push sur `main` modifiant `php/`, `database/`, `k8s/` ou le workflow ;
+- à chaque tag `v*` (ex. `v1.1` → images taguées `1.1`) ;
+- sur les pull requests (build uniquement, sans push ni déploiement) ;
+- manuellement depuis l'onglet **Actions** (*Run workflow*).
+
+### Fonctionnement
+| Job | Exécuté sur | Rôle |
+|---|---|---|
+| `build` – Build & push des images | Runner GitHub (`ubuntu-latest`) | Construit les images `gestion-produits-php` et `gestion-produits-db`, puis les publie sur Docker Hub avec les tags `sha-<commit>` et `latest` |
+| `deploy` – Déploiement Kubernetes | Runner auto-hébergé (PC hébergeant Minikube) | Remplace le tag des images dans les manifestes `k8s/` par `sha-<commit>`, applique les manifestes, attend la fin du rollout puis exécute un test de fumée via le Service |
+
+Le cluster Minikube étant local, il n'est pas joignable depuis les runners hébergés par GitHub : le déploiement est donc exécuté par un runner auto-hébergé installé sur la machine du cluster.
+
+### Configuration du dépôt GitHub
+1. **Secret Docker Hub** : *Settings → Secrets and variables → Actions* → secret `DOCKERHUB_TOKEN` (token d'accès Docker Hub en *Read & Write*).
+2. **Runner auto-hébergé** : *Settings → Actions → Runners → New self-hosted runner* (Windows x64), avec le label supplémentaire `minikube`, lancé via `run.cmd` sous le compte utilisateur qui dispose de `kubectl` et de Minikube.
+3. Avant chaque déploiement : Docker Desktop et Minikube démarrés (`minikube start`), runner en écoute.
+
+### Démonstration du pipeline
+Exécution déclenchée par un push sur `main` (commit `b652dac`).
+
+**1. Pipeline complet : build puis déploiement, les deux jobs réussis**
+
+![Pipeline GitHub Actions](docs/ci-cd/02-pipeline.png)
+
+**2. Image construite et publiée automatiquement sur Docker Hub avec le tag du commit**
+
+![Tag sha-b652dac sur Docker Hub](docs/ci-cd/06-dockerhub.png)
+
+**3. Le runner auto-hébergé récupère et exécute le job de déploiement**
+
+![Runner auto-hébergé](docs/ci-cd/01-runner.png)
+
+**4. Rollout terminé : les Deployments utilisent les nouvelles images `sha-b652dac`, les pods sont recréés**
+
+![Attente de la fin du déploiement](docs/ci-cd/03-rollout.png)
+
+**5. Test de fumée : l'application répond via le Service et les requêtes sont réparties sur les 3 pods**
+
+![Test de fumée](docs/ci-cd/04-smoke-test.png)
+
+**6. Vérification depuis le poste : le cluster tourne avec la version déployée par le pipeline**
+
+![kubectl get deploy -o wide](docs/ci-cd/05-kubectl.png)
